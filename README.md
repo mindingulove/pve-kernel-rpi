@@ -11,3 +11,9 @@ Experimental ARM64 builds based on Proxmox's Ubuntu kernel revision and Proxmox 
 5. If the candidate hangs, power-cycle the Pi. A normal boot should select the working configuration. For immediate production recovery, power down, remove the spare and reconnect the original SSD. Test Pi 4 and Pi 5 separately.
 
 [Raspberry Pi bootloader tryboot documentation](https://www.raspberrypi.com/documentation/computers/raspberry-pi.html#fail-safe-os-updates-tryboot)
+
+## One-shot test on an existing installation
+
+A Pi 4 can also use its existing root filesystem and boot disk for one test. Give the candidate kernel a unique module release and stage its kernel, initramfs, DTB, and overlays under a separate OS prefix on the FAT partition. Derive a separate `tryboot.txt` from the board's working configuration. Before trying it, verify how the firmware resolves each prefixed filename, the initramfs selection, and any `include` directives. Confirm the normal `config.txt`, kernel, initramfs, DTB, and overlays still select the known-good boot. Keep an external copy of the original boot files.
+
+With local power control available, a one-shot reboot selects the alternate configuration. The next normal reboot or power cycle selects the normal configuration again. The shared root filesystem and any attached guest disks retain writes made during the test. An isolated test disk additionally protects against those writes.
