@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+case "${1:-}" in
+  pi4) config=bcm2711_defconfig; board=bcm2711-rpi-4-b; image=kernel8.img ;;
+  pi5) config=bcm2712_defconfig; board=bcm2712-rpi-5-b; image=kernel_2712.img ;;
+  *) echo "Usage: build.sh pi4|pi5" >&2; exit 2 ;;
+esac
+repo=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+export ARCH=arm64
+if [[ $(uname -m) != aarch64 ]]; then
+  export CROSS_COMPILE=aarch64-linux-gnu-
+fi
+git init -q packaging
+git -C packaging fetch -q --depth=1 https://github.com/proxmox/pve-kernel.git cddc93870998a931668b4f07f539c2b181542773
+git -C packaging checkout -q FETCH_HEAD
+ubuntu=$(git -C packaging rev-parse HEAD:submodules/ubuntu-kernel)
+git init -q linux
+cd linux
+git fetch -q --depth=1 https://git.proxmox.com/git/mirror_ubuntu-kernels.git "$ubuntu"
+git checkout -q FETCH_HEAD
+for file in "$work"/packaging/patches/kernel/*.patch; do
+  patch --batch --forward -p1 < "$file"
+done
+git add -A
+git -c user.name=build -c user.email=build@localhost commit -qm 'Apply Proxmox kernel patches'
+git fetch -q --depth=1 https://github.com/gregkh/linux.git 458c6079fc1d41d564c37679c8ace02cd83ee817
+upstream=$(git rev-parse FETCH_HEAD)
+git fetch -q --depth=1 https://github.com/raspberrypi/linux.git 42d9bb9081f1c55e11abb5cbf4d7bede01d7bdde
+pi=$(git rev-parse FETCH_HEAD)
+# Keep Proxmox versioning and packaging. Apply Raspberry Pi's downstream
+# changes against their common upstream release, including dependent subsystems.
+git diff --binary --full-index "$upstream" "$pi" -- . ':!Makefile' ':!debian*' ':!.github' ':!Documentation' > "$work/pi.patch"
+git apply --3way --index "$work/pi.patch" || {
+  echo 'Pi and Proxmox source changes need reconciliation:' >&2
+  git diff --name-only --diff-filter=U >&2
+  exit 1
+}
+make "$config"
+scripts/config --set-str LOCALVERSION "-pve-$1" --disable LOCALVERSION_AUTO --enable KVM --enable PSI --disable PSI_DEFAULT_DISABLED --module SOFT_WATCHDOG
+make olddefconfig
+make -j"$(nproc)" Image modules dtbs
+out="$work/artifact"
+mkdir -p "$out/boot/overlays" "$repo/dist"
+make INSTALL_MOD_PATH="$out" modules_install
+release=$(make -s kernelrelease)
+rm -f "$out/lib/modules/$release/build" "$out/lib/modules/$release/source"
+install -m644 arch/arm64/boot/Image "$out/boot/$image"
+install -m644 "arch/arm64/boot/dts/broadcom/$board.dtb" "$out/boot/"
+install -m644 arch/arm/boot/dts/overlays/*.dtbo "$out/boot/overlays/" 2>/dev/null || install -m644 arch/arm64/boot/dts/overlays/*.dtbo "$out/boot/overlays/"
+install -m644 .config "$out/config-$release"
+tar -C "$out" -czf "$repo/dist/$1-$release.tar.gz" .

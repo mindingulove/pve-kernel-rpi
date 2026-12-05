@@ -1,0 +1,22 @@
+name: Build Pi kernels
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [pi4, pi5]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential bc bison flex libssl-dev libelf-dev libncurses-dev device-tree-compiler kmod rsync zstd
+      - name: Compile kernel, modules and device trees
+        run: ./build.sh "${{ matrix.board }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ matrix.board }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
