@@ -55,7 +55,7 @@ scripts/config --set-str LOCALVERSION "-pve-$1" --disable LOCALVERSION_AUTO --en
 make olddefconfig
 # Proxmox AppArmor network hooks access sk_buff.secmark on both boards.
 grep -qx CONFIG_NETWORK_SECMARK=y .config
-make -j"${JOBS:-$(nproc)}" Image modules dtbs
+make -k -j"${JOBS:-$(nproc)}" Image modules dtbs
 out="$work/artifact"
 mkdir -p "$out/boot/overlays" "$repo/dist"
 make INSTALL_MOD_PATH="$out" modules_install

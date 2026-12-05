@@ -111,20 +111,7 @@
  static bool vc4_hdmi_supports_scrambling(struct vc4_hdmi *vc4_hdmi)
  {
  	struct drm_display_info *display = &vc4_hdmi->connector.display_info;
-@@ -360,6 +366,12 @@
- {
- 	struct drm_connector *connector = &vc4_hdmi->connector;
- 	int ret;
-+
-+	/*
-+	 * Needs to be called for both connects and disconnects for HDMI
-+	 * audio hotplug to work correctly.
-+	 */
-+	drm_atomic_helper_connector_hdmi_hotplug(connector, status);
- 
- 	/*
- 	 * NOTE: This function should really be called with vc4_hdmi->mutex
-@@ -417,7 +429,9 @@
+@@ -417,7 +423,9 @@
  		return connector_status_unknown;
  	}
  
@@ -135,7 +122,7 @@
  		if (gpiod_get_value_cansleep(vc4_hdmi->hpd_gpio))
  			status = connector_status_connected;
  	} else {
-@@ -887,8 +901,6 @@
+@@ -887,8 +895,6 @@
  
  	mutex_lock(&vc4_hdmi->mutex);
  
@@ -144,7 +131,7 @@
  	if (!drm_dev_enter(drm, &idx))
  		goto out;
  
-@@ -947,6 +959,8 @@
+@@ -947,6 +953,8 @@
  	if (vc4_hdmi->variant->phy_disable)
  		vc4_hdmi->variant->phy_disable(vc4_hdmi);
  
@@ -153,7 +140,7 @@
  	clk_disable_unprepare(vc4_hdmi->pixel_bvb_clock);
  	clk_disable_unprepare(vc4_hdmi->pixel_clock);
  
-@@ -1682,7 +1696,6 @@
+@@ -1682,7 +1690,6 @@
  			  VC4_HDMI_SCHEDULER_CONTROL_HDMI_ACTIVE));
  
  		spin_unlock_irqrestore(&vc4_hdmi->hw_lock, flags);
@@ -161,7 +148,7 @@
  
  		drm_atomic_helper_connector_hdmi_update_infoframes(connector, state);
  	}
-@@ -1769,7 +1782,9 @@
+@@ -1769,7 +1776,9 @@
  	unsigned long long tmds_char_rate = mode->clock * 1000;
  	unsigned long long tmds_bit_rate;
  
@@ -172,7 +159,7 @@
  		if (mode->flags & DRM_MODE_FLAG_DBLCLK) {
  			/* Only try to fixup DBLCLK modes to get 480i and 576i
  			 * working.
-@@ -2287,7 +2302,7 @@
+@@ -2287,7 +2296,7 @@
  	struct snd_soc_dai_link *dai_link = &vc4_hdmi->audio.link;
  	struct snd_soc_card *card = &vc4_hdmi->audio.card;
  	struct device *dev = &vc4_hdmi->pdev->dev;
@@ -181,7 +168,7 @@
  	int index, len;
  	int ret;
  
-@@ -2323,22 +2338,18 @@
+@@ -2323,22 +2332,18 @@
  	}
  
  	/*
@@ -208,16 +195,7 @@
  	vc4_hdmi->audio.dma_data.addr_width = DMA_SLAVE_BUSWIDTH_4_BYTES;
  	vc4_hdmi->audio.dma_data.maxburst = 2;
  
-@@ -2401,6 +2412,8 @@
- 	dai_link->platforms->name = dev_name(dev);
- 	dai_link->init = vc4_hdmi_codec_init;
- 
-+	dai_link->init = vc4_hdmi_codec_init;
-+
- 	card->dai_link = dai_link;
- 	card->num_links = 1;
- 	card->name = vc4_hdmi->variant->card_name;
-@@ -2430,7 +2443,7 @@
+@@ -2430,7 +2435,7 @@
  	struct drm_connector *connector = &vc4_hdmi->connector;
  	struct drm_device *dev = connector->dev;
  
@@ -226,7 +204,7 @@
  		drm_connector_helper_hpd_irq_event(connector);
  
  	return IRQ_HANDLED;
-@@ -3144,6 +3157,8 @@
+@@ -3144,6 +3149,8 @@
  	spin_unlock_irqrestore(&vc4_hdmi->hw_lock, flags);
  
  	clk_disable_unprepare(vc4_hdmi->audio_clock);
@@ -235,7 +213,7 @@
  	clk_disable_unprepare(vc4_hdmi->hsm_clock);
  
  	return 0;
-@@ -3271,7 +3286,7 @@
+@@ -3271,7 +3278,7 @@
  	vc4_hdmi->ddc = of_find_i2c_adapter_by_node(ddc_node);
  	of_node_put(ddc_node);
  	if (!vc4_hdmi->ddc) {
@@ -244,7 +222,7 @@
  		return -EPROBE_DEFER;
  	}
  
-@@ -3395,6 +3410,7 @@
+@@ -3395,6 +3402,7 @@
  		PHY_LANE_CK,
  	},
  	.unsupported_odd_h_timings	= true,
@@ -252,7 +230,7 @@
  	.external_irq_controller	= true,
  
  	.init_resources		= vc5_hdmi_init_resources,
-@@ -3424,6 +3440,7 @@
+@@ -3424,6 +3432,7 @@
  		PHY_LANE_2,
  	},
  	.unsupported_odd_h_timings	= true,
@@ -260,7 +238,7 @@
  	.external_irq_controller	= true,
  
  	.init_resources		= vc5_hdmi_init_resources,
-@@ -3453,6 +3470,7 @@
+@@ -3453,6 +3462,7 @@
  		PHY_LANE_CK,
  	},
  	.unsupported_odd_h_timings	= false,
@@ -268,7 +246,7 @@
  	.external_irq_controller	= true,
  
  	.init_resources		= vc5_hdmi_init_resources,
-@@ -3480,6 +3498,7 @@
+@@ -3480,6 +3490,7 @@
  		PHY_LANE_CK,
  	},
  	.unsupported_odd_h_timings	= false,
@@ -548,3 +526,116 @@
  	}
  
  	if (pdev->vendor == PCI_VENDOR_ID_ASMEDIA &&
+--- a/drivers/pps/clients/pps-gpio.c
++++ b/drivers/pps/clients/pps-gpio.c
+@@ -32,6 +32,8 @@
+ 	struct gpio_desc *echo_pin;
+ 	struct timer_list echo_timer;	/* timer to reset echo active state */
+ 	bool assert_falling_edge;
++	bool capture_clear;
++	int event;
+ 	unsigned int echo_active_ms;	/* PPS echo active duration */
+ 	unsigned long echo_timeout;	/* timer timeout value in jiffies */
+ 	struct pps_event_time ts;	/* timestamp captured in hardirq */
+@@ -50,6 +52,15 @@
+ 	struct pps_gpio_device_data *info = data;
+ 
+ 	pps_get_ts(&info->ts);
++	info->event = PPS_CAPTUREASSERT;
++	if (info->capture_clear) {
++		int level = gpiod_get_value(info->gpio_pin);
++
++		if (level < 0)
++			return IRQ_HANDLED;
++		if (!!level == info->assert_falling_edge)
++			info->event = PPS_CAPTURECLEAR;
++	}
+ 
+ 	return IRQ_WAKE_THREAD;
+ }
+@@ -62,7 +73,7 @@
+ {
+ 	struct pps_gpio_device_data *info = data;
+ 
+-	pps_event(info->pps, &info->ts, PPS_CAPTUREASSERT, data);
++	pps_event(info->pps, &info->ts, info->event, data);
+ 
+ 	return IRQ_HANDLED;
+ }
+@@ -70,10 +81,13 @@
+ /* This function will only be called when an ECHO GPIO is defined */
+ static void pps_gpio_echo(struct pps_device *pps, int event, void *data)
+ {
+-	/* add_timer() needs to write into info->echo_timer */
+ 	struct pps_gpio_device_data *info = data;
+ 
+ 	switch (event) {
++	case PPS_CAPTURECLEAR:
++		if (pps->params.mode & PPS_ECHOCLEAR)
++			gpiod_set_value(info->echo_pin, 1);
++		break;
+ 	case PPS_CAPTUREASSERT:
+ 		if (pps->params.mode & PPS_ECHOASSERT)
+ 			gpiod_set_value(info->echo_pin, 1);
+@@ -82,8 +96,7 @@
+ 
+ 	/* fire the timer */
+ 	if (info->pps->params.mode & (PPS_ECHOASSERT | PPS_ECHOCLEAR)) {
+-		info->echo_timer.expires = jiffies + info->echo_timeout;
+-		add_timer(&info->echo_timer);
++		mod_timer(&info->echo_timer, jiffies + info->echo_timeout);
+ 	}
+ }
+ 
+@@ -111,6 +124,12 @@
+ 	data->assert_falling_edge =
+ 		device_property_read_bool(dev, "assert-falling-edge");
+ 
++	data->capture_clear =
++		device_property_read_bool(dev, "capture-clear");
++	if (data->capture_clear && gpiod_cansleep(data->gpio_pin))
++		return dev_err_probe(dev, -EOPNOTSUPP,
++				     "dual-edge capture requires a non-sleeping GPIO\n");
++
+ 	data->echo_pin = devm_gpiod_get_optional(dev, "echo", GPIOD_OUT_LOW);
+ 	if (IS_ERR(data->echo_pin))
+ 		return dev_err_probe(dev, PTR_ERR(data->echo_pin),
+@@ -139,6 +158,9 @@
+ static unsigned long
+ get_irqf_trigger_flags(const struct pps_gpio_device_data *data)
+ {
++	if (data->capture_clear)
++		return IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING;
++
+ 	return data->assert_falling_edge ? IRQF_TRIGGER_FALLING :
+ 					   IRQF_TRIGGER_RISING;
+ }
+@@ -173,6 +195,8 @@
+ 	/* initialize PPS specific parts of the bookkeeping data structure. */
+ 	data->info.mode = PPS_CAPTUREASSERT | PPS_OFFSETASSERT |
+ 		PPS_ECHOASSERT | PPS_CANWAIT | PPS_TSFMT_TSPEC;
++	if (data->capture_clear)
++		data->info.mode |= PPS_CAPTURECLEAR | PPS_OFFSETCLEAR | PPS_ECHOCLEAR;
+ 	data->info.owner = THIS_MODULE;
+ 	snprintf(data->info.name, PPS_MAX_NAME_LEN - 1, "%s.%d",
+ 		 pdev->name, pdev->id);
+@@ -184,6 +208,8 @@
+ 
+ 	/* register PPS source */
+ 	pps_default_params = PPS_CAPTUREASSERT | PPS_OFFSETASSERT;
++	if (data->capture_clear)
++		pps_default_params |= PPS_CAPTURECLEAR | PPS_OFFSETCLEAR;
+ 	data->pps = pps_register_source(&data->info, pps_default_params);
+ 	if (IS_ERR(data->pps)) {
+ 		dev_err(dev, "failed to register IRQ %d as PPS source\n",
+--- a/security/apparmor/Kconfig
++++ b/security/apparmor/Kconfig
+@@ -117,7 +117,7 @@
+ 	  by their profile.
+ 
+ config SECURITY_APPARMOR_PACKET_MEDIATION_ENABLED
+-	bool "Enable AppArmor packet mediation by defauit
++	bool "Enable AppArmor packet mediation by default"
+ 	depends on SECURITY_APPARMOR && NETWORK_SECMARK
+ 	default n
+ 	help
