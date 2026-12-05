@@ -33,12 +33,17 @@ git fetch -q --depth=1 https://github.com/raspberrypi/linux.git 42d9bb9081f1c55e
 pi=$(git rev-parse FETCH_HEAD)
 # Keep Proxmox versioning and packaging. Apply Raspberry Pi's downstream
 # changes against their common upstream release, including dependent subsystems.
-git diff --binary --full-index "$upstream" "$pi" -- . ':!Makefile' ':!debian*' ':!.github' ':!Documentation' > "$work/pi.patch"
-git apply --3way --index "$work/pi.patch" || {
-  echo 'Pi and Proxmox source changes need reconciliation:' >&2
-  git diff --name-only --diff-filter=U >&2
-  exit 1
-}
+# These files overlap Ubuntu/Proxmox backports; the reviewed patch ports
+# their Pi-specific changes to the exact pinned Proxmox sources.
+exclude=()
+while read -r file; do
+  exclude+=(":!$file")
+done < <(sed -n 's,^--- a/,,p' "$repo/pi-backports.patch")
+# The Pi change to the overlay root path is already incorporated upstream.
+exclude+=(":!drivers/of/overlay.c")
+git diff --binary --full-index "$upstream" "$pi" -- . ':!Makefile' ':!debian*' ':!.github' ':!Documentation' "${exclude[@]}" > "$work/pi.patch"
+git apply --3way --index "$work/pi.patch"
+git apply --index "$repo/pi-backports.patch"
 make "$config"
 scripts/config --set-str LOCALVERSION "-pve-$1" --disable LOCALVERSION_AUTO --enable KVM --enable PSI --disable PSI_DEFAULT_DISABLED --module SOFT_WATCHDOG
 make olddefconfig

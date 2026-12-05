@@ -1,0 +1,541 @@
+--- a/drivers/gpu/drm/display/drm_hdmi_state_helper.c
++++ b/drivers/gpu/drm/display/drm_hdmi_state_helper.c
+@@ -321,7 +321,7 @@
+ 	unsigned int max_bpc = connector->max_bpc;
+ 
+ 	new_conn_state->max_bpc = max_bpc;
+-	new_conn_state->max_requested_bpc = max_bpc;
++	new_conn_state->max_requested_bpc = 8;
+ 	new_conn_state->hdmi.broadcast_rgb = DRM_HDMI_BROADCAST_RGB_AUTO;
+ }
+ EXPORT_SYMBOL(__drm_atomic_helper_connector_hdmi_reset);
+@@ -673,6 +673,11 @@
+ 
+ 	ret = hdmi_compute_format_bpc(connector, conn_state, mode, max_bpc,
+ 				      DRM_OUTPUT_COLOR_FORMAT_RGB444);
++
++	if (ret)
++		ret = hdmi_compute_format_bpc(connector, conn_state, mode,
++					      max_bpc, DRM_OUTPUT_COLOR_FORMAT_YCBCR422);
++
+ 	if (ret) {
+ 		if (connector->ycbcr_420_allowed) {
+ 			ret = hdmi_compute_format_bpc(connector, conn_state,
+--- a/drivers/gpu/drm/v3d/v3d_drv.h
++++ b/drivers/gpu/drm/v3d/v3d_drv.h
+@@ -3,6 +3,7 @@
+ 
+ #include <linux/delay.h>
+ #include <linux/mutex.h>
++#include <linux/pm_runtime.h>
+ #include <linux/spinlock_types.h>
+ #include <linux/workqueue.h>
+ 
+@@ -360,6 +361,7 @@
+ 	 * other contexts still writing its BOs.
+ 	 */
+ 	bool has_implicit_dep;
++	bool has_pm_ref;
+ };
+ 
+ struct v3d_bin_job {
+@@ -606,6 +608,7 @@
+ 
+ /* v3d_gem.c */
+ extern bool super_pages;
++void v3d_init_hw_state(struct v3d_dev *v3d);
+ int v3d_gem_init(struct drm_device *dev);
+ void v3d_gem_destroy(struct drm_device *dev);
+ void v3d_reset_sms(struct v3d_dev *v3d);
+@@ -636,6 +639,20 @@
+ int v3d_mmu_set_page_table(struct v3d_dev *v3d);
+ void v3d_mmu_insert_ptes(struct v3d_bo *bo);
+ void v3d_mmu_remove_ptes(struct v3d_bo *bo);
++
++/* v3d_power.c */
++int v3d_power_suspend(struct device *dev);
++int v3d_power_resume(struct device *dev);
++
++static __always_inline int v3d_pm_runtime_get(struct v3d_dev *v3d)
++{
++	return pm_runtime_resume_and_get(v3d->drm.dev);
++}
++
++static __always_inline int v3d_pm_runtime_put(struct v3d_dev *v3d)
++{
++	return pm_runtime_put_autosuspend(v3d->drm.dev);
++}
+ 
+ /* v3d_sched.c */
+ void v3d_timestamp_query_info_free(struct v3d_timestamp_query_info *query_info,
+--- a/drivers/gpu/drm/v3d/v3d_submit.c
++++ b/drivers/gpu/drm/v3d/v3d_submit.c
+@@ -141,6 +141,9 @@
+ 
+ 	if (job->perfmon)
+ 		v3d_perfmon_put(job->perfmon);
++
++	if (job->has_pm_ref)
++		v3d_pm_runtime_put(job->v3d);
+ 
+ 	kfree(job);
+ }
+--- a/drivers/gpu/drm/vc4/vc4_hdmi.c
++++ b/drivers/gpu/drm/vc4/vc4_hdmi.c
+@@ -46,6 +46,8 @@
+ #include <linux/component.h>
+ #include <linux/gpio/consumer.h>
+ #include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/moduleparam.h>
+ #include <linux/of.h>
+ #include <linux/of_address.h>
+ #include <linux/pm_runtime.h>
+@@ -115,6 +117,10 @@
+ 
+ #define HDMI_14_MAX_TMDS_CLK   (340 * 1000 * 1000)
+ 
++/* bit field to force hotplug detection. bit0 = HDMI0 */
++static int force_hotplug;
++module_param(force_hotplug, int, 0644);
++
+ static bool vc4_hdmi_supports_scrambling(struct vc4_hdmi *vc4_hdmi)
+ {
+ 	struct drm_display_info *display = &vc4_hdmi->connector.display_info;
+@@ -360,6 +366,12 @@
+ {
+ 	struct drm_connector *connector = &vc4_hdmi->connector;
+ 	int ret;
++
++	/*
++	 * Needs to be called for both connects and disconnects for HDMI
++	 * audio hotplug to work correctly.
++	 */
++	drm_atomic_helper_connector_hdmi_hotplug(connector, status);
+ 
+ 	/*
+ 	 * NOTE: This function should really be called with vc4_hdmi->mutex
+@@ -417,7 +429,9 @@
+ 		return connector_status_unknown;
+ 	}
+ 
+-	if (vc4_hdmi->hpd_gpio) {
++	if (force_hotplug & BIT(vc4_hdmi->encoder.type - VC4_ENCODER_TYPE_HDMI0))
++		status = connector_status_connected;
++	else if (vc4_hdmi->hpd_gpio) {
+ 		if (gpiod_get_value_cansleep(vc4_hdmi->hpd_gpio))
+ 			status = connector_status_connected;
+ 	} else {
+@@ -887,8 +901,6 @@
+ 
+ 	mutex_lock(&vc4_hdmi->mutex);
+ 
+-	vc4_hdmi->packet_ram_enabled = false;
+-
+ 	if (!drm_dev_enter(drm, &idx))
+ 		goto out;
+ 
+@@ -947,6 +959,8 @@
+ 	if (vc4_hdmi->variant->phy_disable)
+ 		vc4_hdmi->variant->phy_disable(vc4_hdmi);
+ 
++	/* we no longer require a minimum clock rate */
++	clk_set_min_rate(vc4_hdmi->pixel_bvb_clock, 0);
+ 	clk_disable_unprepare(vc4_hdmi->pixel_bvb_clock);
+ 	clk_disable_unprepare(vc4_hdmi->pixel_clock);
+ 
+@@ -1682,7 +1696,6 @@
+ 			  VC4_HDMI_SCHEDULER_CONTROL_HDMI_ACTIVE));
+ 
+ 		spin_unlock_irqrestore(&vc4_hdmi->hw_lock, flags);
+-		vc4_hdmi->packet_ram_enabled = true;
+ 
+ 		drm_atomic_helper_connector_hdmi_update_infoframes(connector, state);
+ 	}
+@@ -1769,7 +1782,9 @@
+ 	unsigned long long tmds_char_rate = mode->clock * 1000;
+ 	unsigned long long tmds_bit_rate;
+ 
+-	if (vc4_hdmi->variant->unsupported_odd_h_timings) {
++	if (vc4_hdmi->variant->unsupported_odd_h_timings ||
++	    (vc4_hdmi->variant->unsupported_int_odd_h_timings &&
++		(mode->flags & DRM_MODE_FLAG_INTERLACE))) {
+ 		if (mode->flags & DRM_MODE_FLAG_DBLCLK) {
+ 			/* Only try to fixup DBLCLK modes to get 480i and 576i
+ 			 * working.
+@@ -2287,7 +2302,7 @@
+ 	struct snd_soc_dai_link *dai_link = &vc4_hdmi->audio.link;
+ 	struct snd_soc_card *card = &vc4_hdmi->audio.card;
+ 	struct device *dev = &vc4_hdmi->pdev->dev;
+-	const __be32 *addr;
++	struct resource *iomem;
+ 	int index, len;
+ 	int ret;
+ 
+@@ -2323,22 +2338,18 @@
+ 	}
+ 
+ 	/*
+-	 * Get the physical address of VC4_HD_MAI_DATA. We need to retrieve
+-	 * the bus address specified in the DT, because the physical address
+-	 * (the one returned by platform_get_resource()) is not appropriate
+-	 * for DMA transfers.
+-	 * This VC/MMU should probably be exposed to avoid this kind of hacks.
++	 * Get the physical address of VC4_HD_MAI_DATA.
+ 	 */
+ 	index = of_property_match_string(dev->of_node, "reg-names", "hd");
+ 	/* Before BCM2711, we don't have a named register range */
+ 	if (index < 0)
+ 		index = 1;
+ 
+-	addr = of_get_address(dev->of_node, index, NULL, NULL);
+-	if (!addr)
++	iomem = platform_get_resource(vc4_hdmi->pdev, IORESOURCE_MEM, index);
++	if (!iomem)
+ 		return -EINVAL;
+ 
+-	vc4_hdmi->audio.dma_data.addr = be32_to_cpup(addr) + mai_data->offset;
++	vc4_hdmi->audio.dma_data.addr = iomem->start + mai_data->offset;
+ 	vc4_hdmi->audio.dma_data.addr_width = DMA_SLAVE_BUSWIDTH_4_BYTES;
+ 	vc4_hdmi->audio.dma_data.maxburst = 2;
+ 
+@@ -2401,6 +2412,8 @@
+ 	dai_link->platforms->name = dev_name(dev);
+ 	dai_link->init = vc4_hdmi_codec_init;
+ 
++	dai_link->init = vc4_hdmi_codec_init;
++
+ 	card->dai_link = dai_link;
+ 	card->num_links = 1;
+ 	card->name = vc4_hdmi->variant->card_name;
+@@ -2430,7 +2443,7 @@
+ 	struct drm_connector *connector = &vc4_hdmi->connector;
+ 	struct drm_device *dev = connector->dev;
+ 
+-	if (dev && dev->registered)
++	if (dev && dev->registered && !force_hotplug)
+ 		drm_connector_helper_hpd_irq_event(connector);
+ 
+ 	return IRQ_HANDLED;
+@@ -3144,6 +3157,8 @@
+ 	spin_unlock_irqrestore(&vc4_hdmi->hw_lock, flags);
+ 
+ 	clk_disable_unprepare(vc4_hdmi->audio_clock);
++	/* we no longer require a minimum clock rate */
++	clk_set_min_rate(vc4_hdmi->hsm_clock, 0);
+ 	clk_disable_unprepare(vc4_hdmi->hsm_clock);
+ 
+ 	return 0;
+@@ -3271,7 +3286,7 @@
+ 	vc4_hdmi->ddc = of_find_i2c_adapter_by_node(ddc_node);
+ 	of_node_put(ddc_node);
+ 	if (!vc4_hdmi->ddc) {
+-		drm_err(drm, "Failed to get ddc i2c adapter by node\n");
++		drm_dbg(drm, "Failed to get ddc i2c adapter by node\n");
+ 		return -EPROBE_DEFER;
+ 	}
+ 
+@@ -3395,6 +3410,7 @@
+ 		PHY_LANE_CK,
+ 	},
+ 	.unsupported_odd_h_timings	= true,
++	.unsupported_int_odd_h_timings	= true,
+ 	.external_irq_controller	= true,
+ 
+ 	.init_resources		= vc5_hdmi_init_resources,
+@@ -3424,6 +3440,7 @@
+ 		PHY_LANE_2,
+ 	},
+ 	.unsupported_odd_h_timings	= true,
++	.unsupported_int_odd_h_timings	= true,
+ 	.external_irq_controller	= true,
+ 
+ 	.init_resources		= vc5_hdmi_init_resources,
+@@ -3453,6 +3470,7 @@
+ 		PHY_LANE_CK,
+ 	},
+ 	.unsupported_odd_h_timings	= false,
++	.unsupported_int_odd_h_timings	= true,
+ 	.external_irq_controller	= true,
+ 
+ 	.init_resources		= vc5_hdmi_init_resources,
+@@ -3480,6 +3498,7 @@
+ 		PHY_LANE_CK,
+ 	},
+ 	.unsupported_odd_h_timings	= false,
++	.unsupported_int_odd_h_timings	= true,
+ 	.external_irq_controller	= true,
+ 
+ 	.init_resources		= vc5_hdmi_init_resources,
+--- a/drivers/hid/hid-ids.h
++++ b/drivers/hid/hid-ids.h
+@@ -265,6 +265,8 @@
+ 
+ #define USB_VENDOR_ID_BEITONG		0x20dd
+ #define USB_DEVICE_ID_BEITONG_KP20D	0x5159
++#define USB_VENDOR_ID_BEKEN		0x25a7
++#define USB_DEVICE_ID_AIRMOUSE_T3	0x2402
+ 
+ #define USB_VENDOR_ID_BELKIN		0x050d
+ #define USB_DEVICE_ID_FLIP_KVM		0x3201
+@@ -1538,6 +1540,9 @@
+ #define USB_VENDOR_ID_XIAOMI		0x2717
+ #define USB_DEVICE_ID_MI_SILENT_MOUSE	0x5014
+ 
++#define USB_VENDOR_ID_XENTA			0x1d57
++#define USB_DEVICE_ID_AIRMOUSE_MX3		0xad03
++
+ #define USB_VENDOR_ID_XIN_MO			0x16c0
+ #define USB_DEVICE_ID_XIN_MO_DUAL_ARCADE	0x05e1
+ #define USB_DEVICE_ID_THT_2P_ARCADE		0x75e1
+--- a/drivers/hid/hid-quirks.c
++++ b/drivers/hid/hid-quirks.c
+@@ -46,6 +46,7 @@
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_ATEN, USB_DEVICE_ID_ATEN_CS692), HID_QUIRK_NOGET },
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_ATEN, USB_DEVICE_ID_ATEN_UC100KM), HID_QUIRK_NOGET },
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_BEITONG, USB_DEVICE_ID_BEITONG_KP20D), HID_QUIRK_ALWAYS_POLL },
++	{ HID_USB_DEVICE(USB_VENDOR_ID_BEKEN, USB_DEVICE_ID_AIRMOUSE_T3), HID_QUIRK_INCREMENT_USAGE_ON_DUPLICATE },
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_CHICONY, USB_DEVICE_ID_CHICONY_MULTI_TOUCH), HID_QUIRK_MULTI_INPUT },
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_CHICONY, USB_DEVICE_ID_CHICONY_PIXART_USB_OPTICAL_MOUSE), HID_QUIRK_ALWAYS_POLL },
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_CHICONY, USB_DEVICE_ID_CHICONY_PIXART_USB_OPTICAL_MOUSE2), HID_QUIRK_ALWAYS_POLL },
+@@ -223,6 +224,7 @@
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_WISEGROUP, USB_DEVICE_ID_QUAD_USB_JOYPAD), HID_QUIRK_NOGET | HID_QUIRK_MULTI_INPUT },
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_XIN_MO, USB_DEVICE_ID_XIN_MO_DUAL_ARCADE), HID_QUIRK_MULTI_INPUT },
+ 	{ HID_USB_DEVICE(USB_VENDOR_ID_LOGITECH, USB_DEVICE_ID_LOGITECH_GROUP_AUDIO), HID_QUIRK_NOGET },
++	{ HID_USB_DEVICE(USB_VENDOR_ID_XENTA, USB_DEVICE_ID_AIRMOUSE_MX3), HID_QUIRK_INCREMENT_USAGE_ON_DUPLICATE },
+ 
+ 	{ 0 }
+ };
+--- a/drivers/i2c/busses/i2c-designware-core.h
++++ b/drivers/i2c/busses/i2c-designware-core.h
+@@ -41,6 +41,9 @@
+ #define DW_IC_FIFO_MIN_DEPTH			2
+ 
+ #define DW_IC_SDA_HOLD_MIN_VERS			0x3131312A /* "111*" == v1.11* */
++#define DW_IC_SCL_STUCK_AT_LOW_TIMEOUT		0xac
++#define DW_IC_SDA_STUCK_AT_LOW_TIMEOUT		0xb0
++#define DW_IC_BUS_CLEAR_MIN_VERS		0x3230302A /* "200*" == v2.00* */
+ #define DW_IC_COMP_TYPE_VALUE			0x44570140 /* "DW" + 0x0140 */
+ 
+ #define DW_IC_INTR_DEFAULT_MASK			(DW_IC_INTR_RX_FULL | \
+@@ -52,12 +55,16 @@
+ 						 DW_IC_INTR_RX_UNDER | \
+ 						 DW_IC_INTR_RD_REQ)
+ 
++#define DW_IC_ENABLE_BUS_RECOVERY		BIT(3)
++#define DW_IC_STATUS_SDA_STUCK_NOT_RECOVERED	BIT(11)
+ #define DW_IC_SDA_HOLD_RX_SHIFT			16
+ #define DW_IC_SDA_HOLD_RX_MASK			GENMASK(23, 16)
+ 
+ #define DW_IC_ERR_TX_ABRT			0x1
+ 
++#define DW_IC_TAR_SPECIAL			BIT(11)
+ #define DW_IC_TAR_10BITADDR_MASTER		BIT(12)
++#define DW_IC_TAR_SMBUS_QUICK_CMD		BIT(16)
+ 
+ #define DW_IC_COMP_PARAM_1_SPEED_MODE_HIGH	(BIT(2) | BIT(3))
+ #define DW_IC_COMP_PARAM_1_SPEED_MODE_MASK	GENMASK(3, 2)
+@@ -96,6 +103,7 @@
+ #define ABRT_SLAVE_FLUSH_TXFIFO			13
+ #define ABRT_SLAVE_ARBLOST			14
+ #define ABRT_SLAVE_RD_INTX			15
++#define ABRT_SLAVE_SDA_STUCK_AT_LOW		17
+ 
+ #define DW_IC_TX_ABRT_7B_ADDR_NOACK		BIT(ABRT_7B_ADDR_NOACK)
+ #define DW_IC_TX_ABRT_10ADDR1_NOACK		BIT(ABRT_10ADDR1_NOACK)
+@@ -111,6 +119,7 @@
+ #define DW_IC_RX_ABRT_SLAVE_RD_INTX		BIT(ABRT_SLAVE_RD_INTX)
+ #define DW_IC_RX_ABRT_SLAVE_ARBLOST		BIT(ABRT_SLAVE_ARBLOST)
+ #define DW_IC_RX_ABRT_SLAVE_FLUSH_TXFIFO	BIT(ABRT_SLAVE_FLUSH_TXFIFO)
++#define DW_IC_TX_ABRT_SLAVE_SDA_STUCK_AT_LOW	BIT(ABRT_SLAVE_SDA_STUCK_AT_LOW)
+ 
+ #define DW_IC_TX_ABRT_NOACK			(DW_IC_TX_ABRT_7B_ADDR_NOACK | \
+ 						 DW_IC_TX_ABRT_10ADDR1_NOACK | \
+@@ -230,6 +239,7 @@
+ 	u16			fp_lcnt;
+ 	u16			hs_hcnt;
+ 	u16			hs_lcnt;
++	u32			wanted_bus_speed;
+ 	int			(*acquire_lock)(void);
+ 	void			(*release_lock)(void);
+ 	int			semaphore_idx;
+--- a/drivers/mmc/host/sdhci-of-dwcmshc.c
++++ b/drivers/mmc/host/sdhci-of-dwcmshc.c
+@@ -273,6 +273,7 @@
+ 
+ struct dwcmshc_priv {
+ 	struct clk	*bus_clk;
++	struct clk	*sdio_clk;
+ 	int vendor_specific_area1; /* P_VENDOR_SPECIFIC_AREA1 reg */
+ 	int vendor_specific_area2; /* P_VENDOR_SPECIFIC_AREA2 reg */
+ 
+@@ -364,6 +365,17 @@
+ 	 */
+ 	if (mask & SDHCI_RESET_CMD)
+ 		sdhci_writel(host, SDHCI_INT_RESPONSE, SDHCI_INT_STATUS);
++}
++
++static void dwcmshc_set_clock(struct sdhci_host *host, unsigned int clock)
++{
++	struct sdhci_pltfm_host *pltfm_host = sdhci_priv(host);
++	struct dwcmshc_priv *priv = sdhci_pltfm_priv(pltfm_host);
++
++	if (priv->sdio_clk)
++		clk_set_rate(priv->sdio_clk, clock);
++
++	sdhci_set_clock(host, clock);
+ }
+ 
+ static unsigned int dwcmshc_get_max_clock(struct sdhci_host *host)
+@@ -1670,10 +1682,11 @@
+ }
+ 
+ static const struct sdhci_ops sdhci_dwcmshc_ops = {
+-	.set_clock		= sdhci_set_clock,
++	.set_clock		= dwcmshc_set_clock,
+ 	.set_bus_width		= sdhci_set_bus_width,
+ 	.set_uhs_signaling	= dwcmshc_set_uhs_signaling,
+ 	.get_max_clock		= dwcmshc_get_max_clock,
++	.get_timeout_clock	= sdhci_pltfm_clk_get_timeout_clock,
+ 	.reset			= dwcmshc_reset,
+ 	.adma_write_desc	= dwcmshc_adma_write_desc,
+ 	.irq			= dwcmshc_cqe_irq_handler,
+@@ -1759,8 +1772,10 @@
+ static const struct dwcmshc_pltfm_data sdhci_dwcmshc_pdata = {
+ 	.pdata = {
+ 		.ops = &sdhci_dwcmshc_ops,
+-		.quirks = SDHCI_QUIRK_CAP_CLOCK_BASE_BROKEN,
+-		.quirks2 = SDHCI_QUIRK2_PRESET_VALUE_BROKEN,
++		.quirks = SDHCI_QUIRK_CAP_CLOCK_BASE_BROKEN |
++			SDHCI_QUIRK_BROKEN_CARD_DETECTION,
++		.quirks2 = SDHCI_QUIRK2_PRESET_VALUE_BROKEN |
++			SDHCI_QUIRK2_BROKEN_HS200,
+ 	},
+ };
+ 
+@@ -1784,13 +1799,28 @@
+ 	.set_tran_desc	= dwcmshc_set_tran_desc,
+ };
+ 
++static const struct dwcmshc_pltfm_data sdhci_dwcmshc_rp1_pdata = {
++	.pdata = {
++		.ops = &sdhci_dwcmshc_ops,
++		.quirks = SDHCI_QUIRK_CAP_CLOCK_BASE_BROKEN |
++			  SDHCI_QUIRK_BROKEN_CARD_DETECTION,
++		.quirks2 = SDHCI_QUIRK2_PRESET_VALUE_BROKEN |
++			   SDHCI_QUIRK2_BROKEN_HS200 |
++			   SDHCI_QUIRK2_SPURIOUS_INT_RESP,
++	}
++};
++
+ static const struct dwcmshc_pltfm_data sdhci_dwcmshc_rk35xx_pdata = {
+ 	.pdata = {
+ 		.ops = &sdhci_dwcmshc_rk35xx_ops,
+ 		.quirks = SDHCI_QUIRK_CAP_CLOCK_BASE_BROKEN |
+ 			  SDHCI_QUIRK_BROKEN_TIMEOUT_VAL,
+ 		.quirks2 = SDHCI_QUIRK2_PRESET_VALUE_BROKEN |
+-			   SDHCI_QUIRK2_CLOCK_DIV_ZERO_BROKEN,
++			   SDHCI_QUIRK2_CLOCK_DIV_ZERO_BROKEN |
++			   SDHCI_QUIRK2_NO_SDR50 |
++			   SDHCI_QUIRK2_NO_SDR104 |
++			   SDHCI_QUIRK2_NO_SDR25,
++
+ 	},
+ 	.cqhci_host_ops = &rk35xx_cqhci_ops,
+ 	.init = dwcmshc_rk35xx_init,
+@@ -1919,6 +1949,10 @@
+ }
+ 
+ static const struct of_device_id sdhci_dwcmshc_dt_ids[] = {
++	{
++		.compatible = "raspberrypi,rp1-dwcmshc",
++		.data = &sdhci_dwcmshc_rp1_pdata,
++	},
+ 	{
+ 		.compatible = "rockchip,rk3588-dwcmshc",
+ 		.data = &sdhci_dwcmshc_rk35xx_pdata,
+@@ -2018,6 +2052,17 @@
+ 			if (err)
+ 				goto err_clk;
+ 		}
++
++		priv->sdio_clk = devm_clk_get_optional(dev, "sdio");
++		if (IS_ERR(priv->sdio_clk)) {
++			err = PTR_ERR(priv->sdio_clk);
++			goto err_bus_clk;
++		}
++	}
++	pltfm_host->timeout_clk = devm_clk_get_optional_enabled(dev, "timeout");
++	if (IS_ERR(pltfm_host->timeout_clk)) {
++		err = PTR_ERR(pltfm_host->timeout_clk);
++		goto err_bus_clk;
+ 	}
+ 
+ 	err = mmc_of_parse(host->mmc);
+@@ -2025,6 +2070,7 @@
+ 		goto err_bus_clk;
+ 
+ 	sdhci_get_of_property(pdev);
++	sdhci_enable_v4_mode(host);
+ 
+ 	priv->vendor_specific_area1 =
+ 		sdhci_readl(host, DWCMSHC_P_VENDOR_AREA1) & DWCMSHC_AREA1_MASK;
+--- a/drivers/net/ethernet/broadcom/genet/bcmgenet.c
++++ b/drivers/net/ethernet/broadcom/genet/bcmgenet.c
+@@ -2758,7 +2758,7 @@
+ 
+ 	bcmgenet_tdma_ring_writel(priv, index, 0, TDMA_PROD_INDEX);
+ 	bcmgenet_tdma_ring_writel(priv, index, 0, TDMA_CONS_INDEX);
+-	bcmgenet_tdma_ring_writel(priv, index, 1, DMA_MBUF_DONE_THRESH);
++	bcmgenet_tdma_ring_writel(priv, index, 10, DMA_MBUF_DONE_THRESH);
+ 	/* Disable rate control for now */
+ 	bcmgenet_tdma_ring_writel(priv, index, flow_period_val,
+ 				  TDMA_FLOW_PERIOD);
+@@ -4165,6 +4165,7 @@
+ 		priv->rx_rings[i].priv = priv;
+ 		priv->rx_rings[i].index = i;
+ 		priv->rx_rings[i].rx_max_coalesced_frames = 1;
++		priv->rx_rings[i].rx_coalesce_usecs = 50;
+ 	}
+ 
+ 	/* Initialize u64 stats seq counter for 32bit machines */
+--- a/drivers/usb/host/xhci-pci.c
++++ b/drivers/usb/host/xhci-pci.c
+@@ -26,6 +26,8 @@
+ #define SSIC_PORT_UNUSED	(1 << 31)
+ #define SPARSE_DISABLE_BIT	17
+ #define SPARSE_CNTL_ENABLE	0xC12C
++
++#define VL805_FW_VER_0138C0	0x0138C0
+ 
+ /* Device for a quirk */
+ #define PCI_VENDOR_ID_FRESCO_LOGIC		0x1b73
+@@ -246,6 +248,16 @@
+ 
+ 	xhci_dbg(xhci, "Finished xhci_pci_reinit\n");
+ 	return 0;
++}
++
++static u32 xhci_vl805_get_fw_version(struct pci_dev *dev)
++{
++	int ret;
++	u32 ver;
++
++	ret = pci_read_config_dword(dev, 0x50, &ver);
++	/* Default to a fw version of 0 instead of ~0 */
++	return ret ? 0 : ver;
+ }
+ 
+ static void xhci_pci_quirks(struct device *dev, struct xhci_hcd *xhci)
+@@ -449,6 +461,11 @@
+ 		xhci->quirks |= XHCI_LPM_SUPPORT;
+ 		xhci->quirks |= XHCI_TRB_OVERFETCH;
+ 		xhci->dma_mask_bits = 36;
++		xhci->quirks |= XHCI_EP_CTX_BROKEN_DCS;
++		xhci->quirks |= XHCI_AVOID_DQ_ON_LINK;
++		xhci->quirks |= XHCI_VLI_SS_BULK_OUT_BUG;
++		if (xhci_vl805_get_fw_version(pdev) < VL805_FW_VER_0138C0)
++			xhci->quirks |= XHCI_VLI_HUB_TT_QUIRK;
+ 	}
+ 
+ 	if (pdev->vendor == PCI_VENDOR_ID_ASMEDIA &&
