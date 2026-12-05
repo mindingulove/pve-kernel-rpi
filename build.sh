@@ -7,7 +7,13 @@ case "${1:-}" in
   *) echo "Usage: build.sh pi4|pi5" >&2; exit 2 ;;
 esac
 repo=$(cd "$(dirname "$0")" && pwd)
-work=$(mktemp -d)
+if [[ -n ${KERNEL_BUILD_DIR:-} ]]; then
+  # A stable source path lets ccache reuse objects containing debug paths.
+  work=$KERNEL_BUILD_DIR
+  mkdir -- "$work"
+else
+  work=$(mktemp -d)
+fi
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 export ARCH=arm64
@@ -49,7 +55,7 @@ scripts/config --set-str LOCALVERSION "-pve-$1" --disable LOCALVERSION_AUTO --en
 make olddefconfig
 # Proxmox AppArmor network hooks access sk_buff.secmark on both boards.
 grep -qx CONFIG_NETWORK_SECMARK=y .config
-make -j"$(nproc)" Image modules dtbs
+make -j"${JOBS:-$(nproc)}" Image modules dtbs
 out="$work/artifact"
 mkdir -p "$out/boot/overlays" "$repo/dist"
 make INSTALL_MOD_PATH="$out" modules_install
