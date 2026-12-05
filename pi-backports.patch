@@ -80,6 +80,15 @@
  
  	kfree(job);
  }
+@@ -283,8 +286,5 @@
+ 	kref_init(&job->refcount);
+ 
+-	job->client_stats = v3d_stats_get(v3d_priv->stats[queue]);
+-	job->global_stats = v3d_stats_get(v3d->queue[queue].stats);
+-
+ 	submit->jobs[submit->job_count++] = job;
+ 
+ 	return job;
 --- a/drivers/gpu/drm/vc4/vc4_hdmi.c
 +++ b/drivers/gpu/drm/vc4/vc4_hdmi.c
 @@ -46,6 +46,8 @@
