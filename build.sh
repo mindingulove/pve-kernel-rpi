@@ -40,7 +40,7 @@ while read -r file; do
   exclude+=(":!$file")
 done < <(sed -n 's,^--- a/,,p' "$repo/pi-backports.patch")
 # The Pi change to the overlay root path is already incorporated upstream.
-exclude+=(":!drivers/of/overlay.c")
+exclude+=(":!drivers/of/overlay.c" ":!drivers/net/wireless/broadcom/brcm80211/brcmfmac/p2p.c")
 git diff --binary --full-index "$upstream" "$pi" -- . ':!Makefile' ':!debian*' ':!.github' ':!Documentation' "${exclude[@]}" > "$work/pi.patch"
 git apply --3way --index "$work/pi.patch"
 git apply --index "$repo/pi-backports.patch"
