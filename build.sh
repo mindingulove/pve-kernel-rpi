@@ -50,9 +50,24 @@ exclude+=(":!drivers/of/overlay.c" ":!drivers/net/wireless/broadcom/brcm80211/br
 git diff --binary --full-index "$upstream" "$pi" -- . ':!Makefile' ':!debian*' ':!.github' ':!Documentation' "${exclude[@]}" > "$work/pi.patch"
 git apply --3way --index "$work/pi.patch"
 git apply --index "$repo/pi-backports.patch"
+revision=$(git -C "$repo" rev-parse --short=8 HEAD)
 make "$config"
-scripts/config --set-str LOCALVERSION "-pve-$1" --disable LOCALVERSION_AUTO --enable KVM --enable PSI --disable PSI_DEFAULT_DISABLED --module SOFT_WATCHDOG --enable NETWORK_SECMARK
+scripts/config --set-str LOCALVERSION "-pve-$1-$revision" --disable LOCALVERSION_AUTO --enable KVM --enable PSI --disable PSI_DEFAULT_DISABLED --module SOFT_WATCHDOG --enable NETWORK_SECMARK
+# pve-firewall uses the legacy IPv4, IPv6, and bridge table interfaces.
+scripts/config --enable NETFILTER_XTABLES_LEGACY
+firewall_modules=(
+  IP_NF_IPTABLES_LEGACY IP_NF_FILTER IP_NF_RAW IP_NF_MANGLE
+  IP6_NF_IPTABLES_LEGACY IP6_NF_FILTER IP6_NF_RAW IP6_NF_MANGLE
+  BRIDGE_NF_EBTABLES_LEGACY BRIDGE_EBT_T_FILTER BRIDGE_EBT_T_NAT
+  NETFILTER_XT_SET
+)
+for symbol in "${firewall_modules[@]}"; do
+  scripts/config --module "$symbol"
+done
 make olddefconfig
+for symbol in "${firewall_modules[@]}"; do
+  grep -Eq "^CONFIG_${symbol}=[ym]$" .config
+done
 # Proxmox AppArmor network hooks access sk_buff.secmark on both boards.
 grep -qx CONFIG_NETWORK_SECMARK=y .config
 make -k -j"${JOBS:-$(nproc)}" Image modules dtbs
