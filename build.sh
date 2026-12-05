@@ -45,8 +45,10 @@ git diff --binary --full-index "$upstream" "$pi" -- . ':!Makefile' ':!debian*' '
 git apply --3way --index "$work/pi.patch"
 git apply --index "$repo/pi-backports.patch"
 make "$config"
-scripts/config --set-str LOCALVERSION "-pve-$1" --disable LOCALVERSION_AUTO --enable KVM --enable PSI --disable PSI_DEFAULT_DISABLED --module SOFT_WATCHDOG
+scripts/config --set-str LOCALVERSION "-pve-$1" --disable LOCALVERSION_AUTO --enable KVM --enable PSI --disable PSI_DEFAULT_DISABLED --module SOFT_WATCHDOG --enable NETWORK_SECMARK
 make olddefconfig
+# Proxmox AppArmor network hooks access sk_buff.secmark on both boards.
+grep -qx CONFIG_NETWORK_SECMARK=y .config
 make -j"$(nproc)" Image modules dtbs
 out="$work/artifact"
 mkdir -p "$out/boot/overlays" "$repo/dist"
