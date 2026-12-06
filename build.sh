@@ -64,7 +64,33 @@ firewall_modules=(
 for symbol in "${firewall_modules[@]}"; do
   scripts/config --module "$symbol"
 done
+# Keep board boot drivers and page size from the Pi defconfig. Enable host
+# features shared with PVE without forcing lockdown on the running system.
+host_builtin=(
+  KSM TRANSPARENT_HUGEPAGE TRANSPARENT_HUGEPAGE_MADVISE
+  SECURITY_APPARMOR SECURITY_YAMA SECURITY_LOCKDOWN_LSM SECURITY_LOCKDOWN_LSM_EARLY
+  MODULE_SIG MODULE_SIG_ALL MODULE_SIG_SHA512 MEMCG SWAP CGROUP_HUGETLB
+  SECURITY_APPARMOR_HASH SECURITY_APPARMOR_EXPORT_BINARY SECCOMP_FILTER USER_NS
+  HUGETLBFS INFINIBAND_ADDR_TRANS CIFS_SMB_DIRECT VFIO_GROUP VFIO_CONTAINER
+)
+host_modules=(
+  BLK_DEV_UBLK VFIO VFIO_PCI INFINIBAND RDMA_RXE
+  CEPH_FS BLK_DEV_RBD BLK_DEV_NBD BCACHE OPENVSWITCH VXLAN
+  DM_THIN_PROVISIONING BTRFS_FS
+)
+for symbol in "${host_builtin[@]}"; do scripts/config --enable "$symbol"; done
+for symbol in "${host_modules[@]}"; do scripts/config --module "$symbol"; done
+scripts/config --disable TRANSPARENT_HUGEPAGE_ALWAYS --disable MODULE_SIG_FORCE \
+  --enable LOCK_DOWN_KERNEL_FORCE_NONE --disable VFIO_NOIOMMU \
+  --set-str MODULE_SIG_KEY certs/signing_key.pem --set-str LSM lockdown,yama,apparmor
 make olddefconfig
+for symbol in "${host_builtin[@]}"; do
+  grep -qx "CONFIG_${symbol}=y" .config || { echo "Missing built-in: $symbol" >&2; exit 1; }
+done
+for symbol in "${host_modules[@]}" VFIO_IOMMU_TYPE1; do
+  grep -Eq "^CONFIG_${symbol}=[ym]$" .config || { echo "Missing feature: $symbol" >&2; exit 1; }
+done
+grep -qx 'CONFIG_LSM="lockdown,yama,apparmor"' .config
 for symbol in "${firewall_modules[@]}"; do
   grep -Eq "^CONFIG_${symbol}=[ym]$" .config
 done
@@ -76,8 +102,65 @@ mkdir -p "$out/boot/overlays" "$repo/dist"
 make INSTALL_MOD_PATH="$out" modules_install
 release=$(make -s kernelrelease)
 rm -f "$out/lib/modules/$release/build" "$out/lib/modules/$release/source"
+# Use Linux's own external-module header packager and compile a real module
+# against the staged headers, independent of the original source tree.
+headers="$out/usr/src/linux-headers-$release"
+srctree=. SRCARCH=arm64 CC="${CROSS_COMPILE:-}gcc" HOSTCC=gcc MAKE=make \
+  scripts/package/install-extmod-build "$headers"
+install -m644 .config "$headers/.config"
+ln -s "/usr/src/linux-headers-$release" "$out/lib/modules/$release/build"
+probe="$work/header-test"
+mkdir "$probe"
+printf '%s\n' 'obj-m := probe.o' > "$probe/Makefile"
+printf '%s\n' '#include <linux/module.h>' 'MODULE_LICENSE("GPL");' > "$probe/probe.c"
+make -C "$headers" M="$probe" modules
+[[ $(modinfo -F vermagic "$probe/probe.ko" | cut -d' ' -f1) == "$release" ]]
+
+# Build the same ZFS source and Debian patch series pinned by pve-kernel.
+zpkg="$work/zfs-packaging"
+git init -q "$zpkg"
+zrev=$(git -C "$work/packaging" rev-parse HEAD:submodules/zfsonlinux)
+git -C "$zpkg" fetch -q --depth=1 https://git.proxmox.com/git/zfsonlinux.git "$zrev"
+git -C "$zpkg" checkout -q FETCH_HEAD
+zsrc="$work/pkg-zfs"
+git init -q "$zsrc"
+upstream_zfs=$(git -C "$zpkg" rev-parse HEAD:upstream)
+git -C "$zsrc" fetch -q --depth=1 https://github.com/openzfs/zfs.git "$upstream_zfs"
+git -C "$zsrc" checkout -q FETCH_HEAD
+cp -a "$zpkg/debian" "$zsrc/"
+while read -r file; do
+  patch --batch --forward -d "$zsrc" -p1 < "$zpkg/debian/patches/$file"
+done < "$zpkg/debian/patches/series"
+(
+  cd "$zsrc"
+  make -f debian/rules adapt_meta_file
+  ./autogen.sh
+  ./configure --with-config=kernel --with-linux="$work/linux" --with-linux-obj="$work/linux"
+  make -j"${JOBS:-$(nproc)}"
+)
+for name in spl zfs; do
+  dest="$out/lib/modules/$release/extra/$name.ko"
+  install -Dm644 "$zsrc/module/$name.ko" "$dest"
+  scripts/sign-file sha512 certs/signing_key.pem certs/signing_key.x509 "$dest"
+  [[ $(modinfo -F vermagic "$dest" | cut -d' ' -f1) == "$release" ]]
+  [[ -n $(modinfo -F signer "$dest") ]]
+done
+depmod -b "$out" "$release"
+modprobe --show-depends -d "$out" -S "$release" zfs
+
 install -m644 arch/arm64/boot/Image "$out/boot/$image"
 install -m644 "arch/arm64/boot/dts/broadcom/$board.dtb" "$out/boot/"
 install -m644 arch/arm/boot/dts/overlays/*.dtbo "$out/boot/overlays/" 2>/dev/null || install -m644 arch/arm64/boot/dts/overlays/*.dtbo "$out/boot/overlays/"
 install -m644 .config "$out/config-$release"
+# Record every remaining configuration difference against the pinned PVE
+# ARM64 settings. Keep the server reference separate from the Pi config.
+reference="$work/pve-arm64.config"
+python3 debian/scripts/misc/annotations --arch arm64 --export > "$reference"
+for options in common arm64; do
+  while read -r -a args; do
+    [[ ${#args[@]} -gt 0 && ${args[0]} != '#' ]] || continue
+    scripts/config --file "$reference" "${args[@]}"
+  done < "$work/packaging/debian/rules.d/config-$options.opts"
+done
+scripts/diffconfig "$reference" .config > "$out/config-differences-$release.txt"
 tar -C "$out" -czf "$repo/dist/$1-$release.tar.gz" .

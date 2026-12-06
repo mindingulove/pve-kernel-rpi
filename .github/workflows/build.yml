@@ -16,7 +16,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build dependencies
-        run: sudo apt-get update && sudo apt-get install -y ccache build-essential bc bison flex libssl-dev libelf-dev libncurses-dev device-tree-compiler kmod rsync zstd
+        run: sudo apt-get update && sudo apt-get install -y ccache build-essential bc bison flex libssl-dev libelf-dev libncurses-dev device-tree-compiler kmod rsync zstd autoconf automake libtool gettext debhelper dh-python libblkid-dev uuid-dev
       - name: Restore compiler cache
         id: compiler-cache
         uses: actions/cache/restore@v4
