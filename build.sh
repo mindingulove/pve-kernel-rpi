@@ -170,4 +170,4 @@ for options in common arm64; do
   done < "$work/packaging/debian/rules.d/config-$options.opts"
 done
 scripts/diffconfig "$reference" .config > "$out/config-differences-$release.txt"
-tar -C "$out" -czf "$repo/dist/$1-$release.tar.gz" .
+tar --owner=0 --group=0 --numeric-owner -C "$out" -czf "$repo/dist/$1-$release.tar.gz" .
