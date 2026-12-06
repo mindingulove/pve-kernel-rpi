@@ -71,18 +71,25 @@ host_builtin=(
   SECURITY_APPARMOR SECURITY_YAMA SECURITY_LOCKDOWN_LSM SECURITY_LOCKDOWN_LSM_EARLY
   MODULE_SIG MODULE_SIG_ALL MODULE_SIG_SHA512 MEMCG SWAP CGROUP_HUGETLB
   SECURITY_APPARMOR_HASH SECURITY_APPARMOR_EXPORT_BINARY SECCOMP_FILTER USER_NS
+  CGROUP_MISC CGROUP_DMEM CGROUP_RDMA FANOTIFY_ACCESS_PERMISSIONS
+  CEPH_FS_POSIX_ACL CEPH_FS_SECURITY_LABEL CEPH_FSCACHE NFS_FSCACHE
+  CEPH_LIB_USE_DNS_RESOLVER NFS_V4_1_MIGRATION QUOTA_NETLINK_INTERFACE
+  INTEGRITY IMA VIRTIO_MENU
   HUGETLBFS INFINIBAND_ADDR_TRANS CIFS_SMB_DIRECT VFIO_GROUP VFIO_CONTAINER
 )
 host_modules=(
   BLK_DEV_UBLK VFIO VFIO_PCI INFINIBAND RDMA_RXE
   CEPH_FS BLK_DEV_RBD BLK_DEV_NBD BCACHE OPENVSWITCH VXLAN
-  DM_THIN_PROVISIONING BTRFS_FS
+  DM_THIN_PROVISIONING BTRFS_FS TARGET_CORE VHOST_SCSI
+  VIRTIO_PCI VIRTIO_MMIO VIRTIO_BLK VIRTIO_NET VIRTIO_BALLOON VIRTIO_FS
+  VIRTIO_CONSOLE VIRTIO_VSOCKETS TCG_VTPM_PROXY NET_ACT_BPF NET_ACT_CT
+  NET_ACT_VLAN NET_ACT_TUNNEL_KEY
 )
 for symbol in "${host_builtin[@]}"; do scripts/config --enable "$symbol"; done
 for symbol in "${host_modules[@]}"; do scripts/config --module "$symbol"; done
 scripts/config --disable TRANSPARENT_HUGEPAGE_ALWAYS --disable MODULE_SIG_FORCE \
   --enable LOCK_DOWN_KERNEL_FORCE_NONE --disable VFIO_NOIOMMU \
-  --set-str MODULE_SIG_KEY certs/signing_key.pem --set-str LSM lockdown,yama,apparmor
+  --set-str MODULE_SIG_KEY certs/signing_key.pem --set-str LSM lockdown,yama,integrity,apparmor,ima
 make olddefconfig
 for symbol in "${host_builtin[@]}"; do
   grep -qx "CONFIG_${symbol}=y" .config || { echo "Missing built-in: $symbol" >&2; exit 1; }
@@ -90,7 +97,7 @@ done
 for symbol in "${host_modules[@]}" VFIO_IOMMU_TYPE1; do
   grep -Eq "^CONFIG_${symbol}=[ym]$" .config || { echo "Missing feature: $symbol" >&2; exit 1; }
 done
-grep -qx 'CONFIG_LSM="lockdown,yama,apparmor"' .config
+grep -qx 'CONFIG_LSM="lockdown,yama,integrity,apparmor,ima"' .config
 for symbol in "${firewall_modules[@]}"; do
   grep -Eq "^CONFIG_${symbol}=[ym]$" .config
 done
